@@ -1,0 +1,21 @@
+services:
+  milesto-server:
+    build: .
+    ports:
+      - "${PORT:-8787}:8787"
+    volumes:
+      - "${DATA_DIR:-./data}:/data"
+    environment:
+      - PORT=8787
+      - DATA_DIR=/data
+      - AUTH_TOKEN=${AUTH_TOKEN:?AUTH_TOKEN is required}
+      - LOG_LEVEL=${LOG_LEVEL:-info}
+      - HEARTBEAT_INTERVAL_MS=${HEARTBEAT_INTERVAL_MS:-30000}
+      - HEARTBEAT_TIMEOUT_MS=${HEARTBEAT_TIMEOUT_MS:-60000}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8787/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s

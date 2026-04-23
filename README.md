@@ -4,7 +4,22 @@ Self-hosted real-time sync server for [Milesto](https://github.com/maplume/miles
 
 ## Quick Start
 
-### Docker (Recommended)
+### Docker Compose (Recommended)
+
+```bash
+# 1. Copy example env and edit
+ cp .env.example .env
+# Edit .env and set AUTH_TOKEN
+
+# 2. Start
+docker compose up -d
+
+# 3. Check status
+docker compose ps
+docker compose logs -f
+```
+
+### Docker
 
 ```bash
 docker run -d \
