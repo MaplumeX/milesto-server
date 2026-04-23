@@ -5,6 +5,7 @@ import Database from 'better-sqlite3'
 import { mkdtempSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
+import { hkdfSync } from 'node:crypto'
 
 import { createSyncServer } from './server.js'
 import { createAuthenticator } from './auth.js'
@@ -19,6 +20,10 @@ const TEST_CONFIG: Config = {
   HEARTBEAT_INTERVAL_MS: 30000,
   HEARTBEAT_TIMEOUT_MS: 60000,
 }
+
+const DERIVED_TOKEN = Buffer.from(
+  hkdfSync('sha256', TEST_CONFIG.AUTH_TOKEN, '', 'milesto-auth', 32)
+).toString('base64')
 
 function makeConfig(dataDir: string): Config {
   return { ...TEST_CONFIG, DATA_DIR: dataDir }
@@ -79,7 +84,7 @@ describe('sync server integration', () => {
 
   it('authenticates with valid token', async () => {
     const ws = await connect(wsUrl)
-    ws.send(JSON.stringify({ type: 'auth', token: 'test-secret-token' }))
+    ws.send(JSON.stringify({ type: 'auth', token: DERIVED_TOKEN }))
 
     const msg = await waitForMessage(ws) as { type: string; success: boolean }
     expect(msg.type).toBe('auth_result')
@@ -128,8 +133,8 @@ describe('sync server integration', () => {
     })
 
     // Auth both
-    ws1.send(JSON.stringify({ type: 'auth', token: 'test-secret-token' }))
-    ws2.send(JSON.stringify({ type: 'auth', token: 'test-secret-token' }))
+    ws1.send(JSON.stringify({ type: 'auth', token: DERIVED_TOKEN }))
+    ws2.send(JSON.stringify({ type: 'auth', token: DERIVED_TOKEN }))
 
     const r1 = await waitForMessage(ws1) as { type: string; success: boolean }
     expect(r1.success).toBe(true)
@@ -177,7 +182,7 @@ describe('sync server integration', () => {
     }
 
     const ws = await connect(wsUrl)
-    ws.send(JSON.stringify({ type: 'auth', token: 'test-secret-token' }))
+    ws.send(JSON.stringify({ type: 'auth', token: DERIVED_TOKEN }))
     const authRes = await waitForMessage(ws) as { type: string; success: boolean }
     expect(authRes.success).toBe(true)
 
@@ -211,7 +216,7 @@ describe('sync server integration', () => {
     ).run('task', 'new-task', '2024-01-03T00:00:00Z', null, 'new')
 
     const ws = await connect(wsUrl)
-    ws.send(JSON.stringify({ type: 'auth', token: 'test-secret-token' }))
+    ws.send(JSON.stringify({ type: 'auth', token: DERIVED_TOKEN }))
     await waitForMessage(ws)
 
     ws.send(JSON.stringify({ type: 'fetch', since: '2024-01-02T00:00:00Z', limit: 10, offset: 0 }))
@@ -224,7 +229,7 @@ describe('sync server integration', () => {
 
   it('applies LWW: newer update overwrites older', async () => {
     const ws = await connect(wsUrl)
-    ws.send(JSON.stringify({ type: 'auth', token: 'test-secret-token' }))
+    ws.send(JSON.stringify({ type: 'auth', token: DERIVED_TOKEN }))
     await waitForMessage(ws)
 
     // Push older entity
@@ -256,7 +261,7 @@ describe('sync server integration', () => {
 
   it('ignores older update when newer exists (LWW)', async () => {
     const ws = await connect(wsUrl)
-    ws.send(JSON.stringify({ type: 'auth', token: 'test-secret-token' }))
+    ws.send(JSON.stringify({ type: 'auth', token: DERIVED_TOKEN }))
     await waitForMessage(ws)
 
     // Push newer first
@@ -287,7 +292,7 @@ describe('sync server integration', () => {
 
   it('handles soft delete via push with deleted_at', async () => {
     const ws = await connect(wsUrl)
-    ws.send(JSON.stringify({ type: 'auth', token: 'test-secret-token' }))
+    ws.send(JSON.stringify({ type: 'auth', token: DERIVED_TOKEN }))
     await waitForMessage(ws)
 
     ws.send(JSON.stringify({
@@ -317,7 +322,7 @@ describe('sync server integration', () => {
 
   it('responds to ping with pong', async () => {
     const ws = await connect(wsUrl)
-    ws.send(JSON.stringify({ type: 'auth', token: 'test-secret-token' }))
+    ws.send(JSON.stringify({ type: 'auth', token: DERIVED_TOKEN }))
     await waitForMessage(ws)
 
     ws.send(JSON.stringify({ type: 'ping' }))
@@ -335,7 +340,7 @@ describe('sync server integration', () => {
     expect(syncServer.getClientCount()).toBe(1)
     expect(syncServer.getAuthenticatedCount()).toBe(0)
 
-    ws1.send(JSON.stringify({ type: 'auth', token: 'test-secret-token' }))
+    ws1.send(JSON.stringify({ type: 'auth', token: DERIVED_TOKEN }))
     await waitForMessage(ws1)
     expect(syncServer.getAuthenticatedCount()).toBe(1)
 
