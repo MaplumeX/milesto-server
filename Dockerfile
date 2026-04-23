@@ -5,10 +5,11 @@ WORKDIR /app
 RUN apk add --no-cache python3 make g++
 
 COPY package*.json ./
-RUN npm ci --only=production
+RUN npm install
 
 COPY . .
 RUN npm run build
+RUN npm prune --omit=dev
 
 ENV NODE_ENV=production
 ENV DATA_DIR=/data
