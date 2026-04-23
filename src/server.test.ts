@@ -1,10 +1,7 @@
 import { describe, expect, it, beforeEach, afterEach } from 'vitest'
 import { createServer } from 'http'
 import WebSocket from 'ws'
-import Database from 'better-sqlite3'
-import { mkdtempSync, rmSync } from 'fs'
-import { tmpdir } from 'os'
-import { join } from 'path'
+import pg from 'pg'
 import { hkdfSync } from 'node:crypto'
 
 import { createSyncServer } from './server.js'
@@ -12,9 +9,11 @@ import { createAuthenticator } from './auth.js'
 import { initDb } from './db.js'
 import type { Config } from './config.js'
 
+const TEST_DATABASE_URL = process.env.DATABASE_URL ?? 'postgresql://postgres:postgres@localhost:5432/milesto_test'
+
 const TEST_CONFIG: Config = {
   PORT: 0, // let OS assign a free port
-  DATA_DIR: '',
+  DATABASE_URL: TEST_DATABASE_URL,
   AUTH_TOKEN: 'test-secret-token',
   LOG_LEVEL: 'error',
   HEARTBEAT_INTERVAL_MS: 30000,
@@ -25,8 +24,8 @@ const DERIVED_TOKEN = Buffer.from(
   hkdfSync('sha256', TEST_CONFIG.AUTH_TOKEN, '', 'milesto-auth', 32)
 ).toString('base64')
 
-function makeConfig(dataDir: string): Config {
-  return { ...TEST_CONFIG, DATA_DIR: dataDir }
+function makeConfig(): Config {
+  return { ...TEST_CONFIG }
 }
 
 function waitForMessage(ws: WebSocket, timeout = 1000): Promise<unknown> {
@@ -50,21 +49,21 @@ function connect(url: string): Promise<WebSocket> {
 }
 
 describe('sync server integration', () => {
-  let tmpDir: string
-  let db: Database.Database
+  let db: pg.Pool
   let httpServer: ReturnType<typeof createServer>
   let syncServer: ReturnType<typeof createSyncServer>
   let wsUrl: string
 
-  beforeEach(() => {
-    tmpDir = mkdtempSync(join(tmpdir(), 'milesto-server-test-'))
-    const config = makeConfig(tmpDir)
-    db = initDb(config)
+  beforeEach(async () => {
+    const config = makeConfig()
+    db = await initDb(config)
+    // Clean test data
+    await db.query('TRUNCATE TABLE entities, sync_meta RESTART IDENTITY CASCADE')
     const authenticator = createAuthenticator(config)
     httpServer = createServer()
     syncServer = createSyncServer(httpServer, config, authenticator, db)
 
-    return new Promise<void>((resolve) => {
+    await new Promise<void>((resolve) => {
       httpServer.listen(0, () => {
         const addr = httpServer.address()
         if (addr && typeof addr === 'object') {
@@ -75,11 +74,10 @@ describe('sync server integration', () => {
     })
   })
 
-  afterEach(() => {
-    syncServer.close()
-    httpServer.close()
-    db.close()
-    rmSync(tmpDir, { recursive: true, force: true })
+  afterEach(async () => {
+    syncServer?.close()
+    httpServer?.close()
+    await db?.end()
   })
 
   it('authenticates with valid token', async () => {
@@ -175,10 +173,11 @@ describe('sync server integration', () => {
   it('fetches entities with pagination', async () => {
     // Insert 5 entities directly into DB
     for (let i = 0; i < 5; i++) {
-      db.prepare(
+      await db.query(
         `INSERT INTO entities (entity_type, entity_id, updated_at, deleted_at, payload)
-         VALUES (?, ?, ?, ?, ?)`
-      ).run('task', `task-${i}`, `2024-01-0${i + 1}T00:00:00Z`, null, `payload-${i}`)
+         VALUES ($1, $2, $3, $4, $5)`,
+        ['task', `task-${i}`, `2024-01-0${i + 1}T00:00:00Z`, null, `payload-${i}`]
+      )
     }
 
     const ws = await connect(wsUrl)
@@ -206,14 +205,16 @@ describe('sync server integration', () => {
   })
 
   it('fetches only entities newer than since timestamp', async () => {
-    db.prepare(
+    await db.query(
       `INSERT INTO entities (entity_type, entity_id, updated_at, deleted_at, payload)
-       VALUES (?, ?, ?, ?, ?)`
-    ).run('task', 'old-task', '2024-01-01T00:00:00Z', null, 'old')
-    db.prepare(
+       VALUES ($1, $2, $3, $4, $5)`,
+      ['task', 'old-task', '2024-01-01T00:00:00Z', null, 'old']
+    )
+    await db.query(
       `INSERT INTO entities (entity_type, entity_id, updated_at, deleted_at, payload)
-       VALUES (?, ?, ?, ?, ?)`
-    ).run('task', 'new-task', '2024-01-03T00:00:00Z', null, 'new')
+       VALUES ($1, $2, $3, $4, $5)`,
+      ['task', 'new-task', '2024-01-03T00:00:00Z', null, 'new']
+    )
 
     const ws = await connect(wsUrl)
     ws.send(JSON.stringify({ type: 'auth', token: DERIVED_TOKEN }))

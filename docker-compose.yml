@@ -1,21 +1,42 @@
 services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: milesto
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
   milesto-server:
     build: .
     ports:
       - "${PORT:-8787}:8787"
-    volumes:
-      - "${DATA_DIR:-./data}:/data"
     environment:
       - PORT=8787
-      - DATA_DIR=/data
+      - DATABASE_URL=${DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/milesto}
       - AUTH_TOKEN=${AUTH_TOKEN:?AUTH_TOKEN is required}
       - LOG_LEVEL=${LOG_LEVEL:-info}
       - HEARTBEAT_INTERVAL_MS=${HEARTBEAT_INTERVAL_MS:-30000}
       - HEARTBEAT_TIMEOUT_MS=${HEARTBEAT_TIMEOUT_MS:-60000}
     restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "node -e \"require('http').get('http://localhost:8787/health', (r) => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))\""]
       interval: 30s
       timeout: 5s
       retries: 3
       start_period: 5s
+
+volumes:
+  postgres_data:

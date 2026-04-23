@@ -20,7 +20,7 @@ export interface ClientMessage {
 }
 
 export interface ServerMessage {
-  type: 'auth_result' | 'broadcast' | 'fetch_result' | 'pong'
+  type: 'auth_result' | 'broadcast' | 'fetch_result' | 'pong' | 'error'
   success?: boolean
   error?: string
   entityType?: string

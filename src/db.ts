@@ -1,82 +1,72 @@
-import Database from 'better-sqlite3'
-import { mkdirSync } from 'fs'
+import pg from 'pg'
 import type { Config } from './config.js'
 import type { SyncEntity } from './types.js'
 
-export function initDb(config: Config): Database.Database {
-  mkdirSync(config.DATA_DIR, { recursive: true })
-  const dbPath = `${config.DATA_DIR}/sync.db`
-  const db = new Database(dbPath)
+const { Pool } = pg
 
-  db.pragma('journal_mode = WAL')
-  db.pragma('foreign_keys = ON')
-  db.pragma('busy_timeout = 5000')
+export type DbPool = pg.Pool
 
-  migrate(db)
-  return db
+export async function initDb(config: Config): Promise<DbPool> {
+  const pool = new Pool({
+    connectionString: config.DATABASE_URL,
+  })
+
+  await migrate(pool)
+  return pool
 }
 
-function migrate(db: Database.Database) {
-  const userVersion = db.pragma('user_version', { simple: true }) as number
+async function migrate(pool: DbPool) {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS entities (
+      entity_type TEXT NOT NULL,
+      entity_id TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      deleted_at TEXT,
+      payload TEXT NOT NULL,
+      PRIMARY KEY (entity_type, entity_id)
+    );
 
-  if (userVersion < 1) {
-    db.exec(`
-      CREATE TABLE IF NOT EXISTS entities (
-        entity_type TEXT NOT NULL,
-        entity_id TEXT NOT NULL,
-        updated_at TEXT NOT NULL,
-        deleted_at TEXT,
-        payload TEXT NOT NULL,
-        PRIMARY KEY (entity_type, entity_id)
-      );
+    CREATE INDEX IF NOT EXISTS idx_entities_updated_at ON entities(updated_at);
+    CREATE INDEX IF NOT EXISTS idx_entities_deleted_at ON entities(deleted_at) WHERE deleted_at IS NOT NULL;
 
-      CREATE INDEX IF NOT EXISTS idx_entities_updated_at ON entities(updated_at);
-      CREATE INDEX IF NOT EXISTS idx_entities_deleted_at ON entities(deleted_at) WHERE deleted_at IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS sync_meta (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
 
-      CREATE TABLE IF NOT EXISTS sync_meta (
-        key TEXT PRIMARY KEY,
-        value TEXT NOT NULL
-      );
-
-      INSERT OR IGNORE INTO sync_meta (key, value) VALUES ('schema_version', '1');
-    `)
-    db.pragma('user_version = 1')
-  }
+    INSERT INTO sync_meta (key, value) VALUES ('schema_version', '1')
+    ON CONFLICT (key) DO NOTHING;
+  `)
 }
 
-export function upsertEntity(db: Database.Database, entity: SyncEntity): boolean {
-  const existing = db
-    .prepare(
-      'SELECT updated_at FROM entities WHERE entity_type = ? AND entity_id = ?'
-    )
-    .get(entity.entityType, entity.entityId) as { updated_at: string } | undefined
-
-  if (existing && existing.updated_at >= entity.updatedAt) {
-    return false
-  }
-
-  db.prepare(
+export async function upsertEntity(pool: DbPool, entity: SyncEntity): Promise<boolean> {
+  // Use ON CONFLICT with WHERE clause for atomic LWW resolution
+  const result = await pool.query<{ updated_at: string }>(
     `INSERT INTO entities (entity_type, entity_id, updated_at, deleted_at, payload)
-     VALUES (?, ?, ?, ?, ?)
-     ON CONFLICT(entity_type, entity_id) DO UPDATE SET
-       updated_at = excluded.updated_at,
-       deleted_at = excluded.deleted_at,
-       payload = excluded.payload`
-  ).run(
-    entity.entityType,
-    entity.entityId,
-    entity.updatedAt,
-    entity.deletedAt,
-    entity.payload
+     VALUES ($1, $2, $3, $4, $5)
+     ON CONFLICT (entity_type, entity_id) DO UPDATE SET
+       updated_at = EXCLUDED.updated_at,
+       deleted_at = EXCLUDED.deleted_at,
+       payload = EXCLUDED.payload
+     WHERE entities.updated_at < EXCLUDED.updated_at
+     RETURNING updated_at`,
+    [entity.entityType, entity.entityId, entity.updatedAt, entity.deletedAt, entity.payload]
   )
 
-  return true
+  // If no row was returned, the conflict resolution either:
+  // - inserted a new row (RETURNING gives the new row)
+  // - or skipped the update because existing.updated_at >= entity.updatedAt
+  // For INSERT without conflict, RETURNING returns the inserted row.
+  // For UPDATE that matched the WHERE, RETURNING returns the updated row.
+  // For UPDATE that didn't match the WHERE, RETURNING returns nothing.
+  const applied = result.rows.length > 0
+  return applied
 }
 
-export function fetchEntities(
-  db: Database.Database,
+export async function fetchEntities(
+  pool: DbPool,
   options: { since?: string; limit: number; offset: number }
-): { entities: SyncEntity[]; hasMore: boolean } {
+): Promise<{ entities: SyncEntity[]; hasMore: boolean }> {
   let rows: Array<{
     entity_type: string
     entity_id: string
@@ -86,24 +76,24 @@ export function fetchEntities(
   }>
 
   if (options.since) {
-    rows = db
-      .prepare(
-        `SELECT entity_type, entity_id, updated_at, deleted_at, payload
-         FROM entities
-         WHERE updated_at > ?
-         ORDER BY updated_at ASC
-         LIMIT ? OFFSET ?`
-      )
-      .all(options.since, options.limit + 1, options.offset) as typeof rows
+    const result = await pool.query<typeof rows[number]>(
+      `SELECT entity_type, entity_id, updated_at, deleted_at, payload
+       FROM entities
+       WHERE updated_at > $1
+       ORDER BY updated_at ASC
+       LIMIT $2 OFFSET $3`,
+      [options.since, options.limit + 1, options.offset]
+    )
+    rows = result.rows
   } else {
-    rows = db
-      .prepare(
-        `SELECT entity_type, entity_id, updated_at, deleted_at, payload
-         FROM entities
-         ORDER BY updated_at ASC
-         LIMIT ? OFFSET ?`
-      )
-      .all(options.limit + 1, options.offset) as typeof rows
+    const result = await pool.query<typeof rows[number]>(
+      `SELECT entity_type, entity_id, updated_at, deleted_at, payload
+       FROM entities
+       ORDER BY updated_at ASC
+       LIMIT $1 OFFSET $2`,
+      [options.limit + 1, options.offset]
+    )
+    rows = result.rows
   }
 
   const hasMore = rows.length > options.limit
@@ -121,9 +111,7 @@ export function fetchEntities(
   }
 }
 
-export function getEntityCount(db: Database.Database): number {
-  const row = db.prepare('SELECT COUNT(*) as count FROM entities').get() as {
-    count: number
-  }
-  return row.count
+export async function getEntityCount(pool: DbPool): Promise<number> {
+  const result = await pool.query<{ count: string }>('SELECT COUNT(*)::text AS count FROM entities')
+  return Number(result.rows[0].count)
 }

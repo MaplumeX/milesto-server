@@ -2,7 +2,7 @@ import { WebSocketServer, type WebSocket, type RawData } from 'ws'
 import type { Server } from 'http'
 import type { Config } from './config.js'
 import type { Authenticator } from './auth.js'
-import type { Database } from 'better-sqlite3'
+import type { DbPool } from './db.js'
 import type { ClientMessage, ServerMessage, SyncEntity } from './types.js'
 import { upsertEntity, fetchEntities } from './db.js'
 
@@ -43,7 +43,11 @@ function parseMessage(data: RawData): ClientMessage | null {
 
 function send(ws: WebSocket, message: ServerMessage) {
   if (ws.readyState === ws.OPEN) {
-    ws.send(JSON.stringify(message))
+    try {
+      ws.send(JSON.stringify(message))
+    } catch {
+      // Socket closed between readyState check and send; ignore
+    }
   }
 }
 
@@ -51,7 +55,7 @@ export function createSyncServer(
   httpServer: Server,
   config: Config,
   authenticator: Authenticator,
-  db: Database
+  db: DbPool
 ) {
   const wss = new WebSocketServer({ server: httpServer })
   const clients = new Map<WebSocket, ClientConnection>()
@@ -61,7 +65,6 @@ export function createSyncServer(
     for (const [ws, client] of clients) {
       if (now - client.lastPongAt > config.HEARTBEAT_TIMEOUT_MS) {
         ws.terminate()
-        clients.delete(ws)
         continue
       }
       ws.ping()
@@ -78,27 +81,34 @@ export function createSyncServer(
     }
     clients.set(ws, client)
 
-    ws.on('message', (data) => {
-      const message = parseMessage(data)
-      if (!message) {
-        send(ws, { type: 'auth_result', success: false, error: 'Invalid message format' })
-        return
-      }
+    ws.on('message', async (data) => {
+      try {
+        const message = parseMessage(data)
+        if (!message) {
+          send(ws, { type: 'error', error: 'Invalid message format' })
+          return
+        }
 
-      switch (message.type) {
-        case 'auth':
-          handleAuth(client, message, authenticator)
-          break
-        case 'push':
-          handlePush(client, message, db, clients)
-          break
-        case 'fetch':
-          handleFetch(client, message, db)
-          break
-        case 'ping':
-          client.lastPongAt = Date.now()
-          send(ws, { type: 'pong' })
-          break
+        switch (message.type) {
+          case 'auth':
+            handleAuth(client, message, authenticator)
+            break
+          case 'push':
+            await handlePush(client, message, db, clients)
+            break
+          case 'fetch':
+            await handleFetch(client, message, db)
+            break
+          case 'ping':
+            client.lastPongAt = Date.now()
+            send(ws, { type: 'pong' })
+            break
+          default:
+            send(ws, { type: 'error', error: 'Unknown message type' })
+        }
+      } catch (err) {
+        console.error(`Error handling message for client ${clientId}:`, err)
+        send(ws, { type: 'error', error: 'Internal server error' })
       }
     })
 
@@ -155,10 +165,10 @@ function handleAuth(
   send(client.ws, { type: 'auth_result', success: true })
 }
 
-function handlePush(
+async function handlePush(
   client: ClientConnection,
   message: ClientMessage,
-  db: Database,
+  db: DbPool,
   clients: Map<WebSocket, ClientConnection>
 ) {
   if (!client.authenticated) {
@@ -167,7 +177,7 @@ function handlePush(
   }
 
   if (!message.entityType || !message.entityId || !message.updatedAt || !message.payload) {
-    send(client.ws, { type: 'auth_result', success: false, error: 'Invalid push message' })
+    send(client.ws, { type: 'error', error: 'Invalid push message' })
     return
   }
 
@@ -179,7 +189,7 @@ function handlePush(
     payload: message.payload,
   }
 
-  const applied = upsertEntity(db, entity)
+  const applied = await upsertEntity(db, entity)
 
   if (applied) {
     // Broadcast to all other authenticated clients
@@ -200,10 +210,10 @@ function handlePush(
   }
 }
 
-function handleFetch(
+async function handleFetch(
   client: ClientConnection,
   message: ClientMessage,
-  db: Database
+  db: DbPool
 ) {
   if (!client.authenticated) {
     send(client.ws, { type: 'auth_result', success: false, error: 'Not authenticated' })
@@ -213,7 +223,7 @@ function handleFetch(
   const limit = Math.min(message.limit ?? 500, 1000)
   const offset = message.offset ?? 0
 
-  const result = fetchEntities(db, {
+  const result = await fetchEntities(db, {
     since: message.since,
     limit,
     offset,

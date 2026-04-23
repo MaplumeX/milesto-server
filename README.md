@@ -8,7 +8,7 @@ Self-hosted real-time sync server for [Milesto](https://github.com/maplume/miles
 
 ```bash
 # 1. Copy example env and edit
- cp .env.example .env
+cp .env.example .env
 # Edit .env and set AUTH_TOKEN
 
 # 2. Start
@@ -24,7 +24,7 @@ docker compose logs -f
 ```bash
 docker run -d \
   -p 8787:8787 \
-  -v milesto-data:/data \
+  -e DATABASE_URL=postgresql://postgres:postgres@localhost:5432/milesto \
   -e AUTH_TOKEN=your-secure-token-here \
   --name milesto-server \
   maplume/milesto-server
@@ -35,7 +35,7 @@ docker run -d \
 ```bash
 npm ci
 npm run build
-AUTH_TOKEN=your-secure-token-here npm start
+DATABASE_URL=postgresql://postgres:postgres@localhost:5432/milesto AUTH_TOKEN=your-secure-token-here npm start
 ```
 
 ## Configuration
@@ -43,7 +43,7 @@ AUTH_TOKEN=your-secure-token-here npm start
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `PORT` | `8787` | HTTP/WebSocket port |
-| `DATA_DIR` | `./data` | SQLite database directory |
+| `DATABASE_URL` | — | **Required.** PostgreSQL connection string |
 | `AUTH_TOKEN` | — | **Required.** Authentication token |
 | `LOG_LEVEL` | `info` | `debug` \| `info` \| `warn` \| `error` |
 
@@ -94,6 +94,6 @@ To sync shared schemas from the client repository:
 ## Architecture
 
 - **WebSocket** for real-time bidirectional communication
-- **SQLite** for entity snapshot storage (WAL mode)
+- **PostgreSQL** for entity snapshot storage
 - **LWW (Last-Write-Wins)** conflict resolution based on `updated_at`
 - **E2EE** — server stores encrypted payloads only; metadata is plaintext for routing
