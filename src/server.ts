@@ -28,6 +28,8 @@ const CLIENT_MESSAGE_SCHEMA = {
   ping: () => true,
 }
 
+export const SYNC_WEBSOCKET_PATH = '/sync'
+
 function parseMessage(data: RawData): ClientMessage | null {
   try {
     const text = data.toString()
@@ -57,7 +59,7 @@ export function createSyncServer(
   authenticator: Authenticator,
   db: DbPool
 ) {
-  const wss = new WebSocketServer({ server: httpServer })
+  const wss = new WebSocketServer({ server: httpServer, path: SYNC_WEBSOCKET_PATH })
   const clients = new Map<WebSocket, ClientConnection>()
 
   const heartbeatInterval = setInterval(() => {

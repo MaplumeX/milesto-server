@@ -4,7 +4,7 @@ import WebSocket from 'ws'
 import pg from 'pg'
 import { hkdfSync } from 'node:crypto'
 
-import { createSyncServer } from './server.js'
+import { SYNC_WEBSOCKET_PATH, createSyncServer } from './server.js'
 import { createAuthenticator } from './auth.js'
 import { initDb } from './db.js'
 import type { Config } from './config.js'
@@ -53,6 +53,7 @@ describe('sync server integration', () => {
   let httpServer: ReturnType<typeof createServer>
   let syncServer: ReturnType<typeof createSyncServer>
   let wsUrl: string
+  let wsRootUrl: string
 
   beforeEach(async () => {
     const config = makeConfig()
@@ -67,7 +68,8 @@ describe('sync server integration', () => {
       httpServer.listen(0, () => {
         const addr = httpServer.address()
         if (addr && typeof addr === 'object') {
-          wsUrl = `ws://127.0.0.1:${addr.port}`
+          wsRootUrl = `ws://127.0.0.1:${addr.port}`
+          wsUrl = `${wsRootUrl}${SYNC_WEBSOCKET_PATH}`
         }
         resolve()
       })
@@ -89,6 +91,10 @@ describe('sync server integration', () => {
     expect(msg.success).toBe(true)
 
     ws.close()
+  })
+
+  it('rejects WebSocket connections outside /sync', async () => {
+    await expect(connect(wsRootUrl)).rejects.toThrow()
   })
 
   it('rejects invalid token', async () => {

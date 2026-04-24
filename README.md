@@ -49,7 +49,7 @@ DATABASE_URL=postgresql://postgres:postgres@localhost:5432/milesto AUTH_TOKEN=yo
 
 ## WebSocket Protocol
 
-Connect to `ws://host:port`, then send messages:
+Connect to `ws://host:port/sync`, then send messages:
 
 ### Client → Server
 

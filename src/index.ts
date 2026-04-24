@@ -32,7 +32,7 @@ async function main() {
   httpServer.listen(config.PORT, () => {
     console.log(`Milesto sync server running on port ${config.PORT}`)
     console.log(`Database: ${config.DATABASE_URL.replace(/:\/\/[^:]+:[^@]+@/, '://***@')}`)
-    console.log(`WebSocket endpoint: ws://localhost:${config.PORT}`)
+    console.log(`WebSocket endpoint: ws://localhost:${config.PORT}/sync`)
   })
 
   async function shutdown() {
